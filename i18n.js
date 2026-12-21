@@ -21,7 +21,7 @@ const debug = createDebug('i18n:debug')
 const warn = createDebug('i18n:warn')
 const error = createDebug('i18n:error')
 const DEFAULT_DIRECTORY = path.join(import.meta.dirname, 'locales')
-const DEFAULT_API = Object.freeze({
+const DEFAULT_API = Object.entries({
   __: '__',
   __n: '__n',
   __l: '__l',
@@ -37,7 +37,6 @@ const DEFAULT_MUSTACHE_CONFIG = Object.freeze({
   tags: ['{{', '}}'],
   disable: false
 })
-const boundHelpers = new WeakMap()
 const PENDING_TRANSLATION = Symbol('pending translation')
 const EMPTY_ARRAY = Object.freeze([])
 const EMPTY_OBJECT = Object.freeze({})
@@ -50,6 +49,30 @@ const PLURAL_RULES = new Map(
     locale.toLowerCase().replaceAll('_', '-'), resolver
   ])
 )
+const numericEnglishPlural = (count) => count === 1 ? 'one' : 'other'
+
+const createPluralResolver = (cardinal) => {
+  // __n has already converted the count to a number.
+  if (cardinal === MakePlural.en) return numericEnglishPlural
+
+  const categories = Object.create(null)
+  // These rules depend only on the last two digits of nonnegative integers.
+  if (cardinal === MakePlural.lv || cardinal === MakePlural.uk || cardinal === MakePlural.ru) {
+    return (count) => {
+      if (count < 0 || !Number.isSafeInteger(count)) return cardinal(count)
+      const ending = count % 100
+      return categories[ending] ??= cardinal(ending)
+    }
+  }
+
+  return (count) => {
+    if (Number.isInteger(count) && count >= 0 && count < SMALL_PLURAL_COUNT_LIMIT) {
+      return categories[count] ??= cardinal(count)
+    }
+    return cardinal(count)
+  }
+}
+
 const isValidLocale = (locale) =>
   typeof locale === 'string' &&
   locale.length > 0 &&
@@ -67,24 +90,49 @@ const setOwn = (object, key, value) => {
   })
   return value
 }
-const cloneApi = () => ({ ...DEFAULT_API })
 const cloneMustacheConfig = () => ({
   disable: DEFAULT_MUSTACHE_CONFIG.disable,
   tags: [...DEFAULT_MUSTACHE_CONFIG.tags]
 })
 
-/**
- * create constructor class
- */
+// Returning the bound function from the base constructor installs the derived
+// class's private fields directly on it, without a separate WeakMap entry.
+class BoundFunction {
+  constructor(scope, method) {
+    return method.bind(scope)
+  }
+}
+
+class BoundHelper extends BoundFunction {
+  #scope
+  #method
+
+  constructor(scope, method) {
+    super(scope, method)
+    this.#scope = scope
+    this.#method = method
+  }
+
+  static install(scope, alias, i18n, name) {
+    const current = scope[alias]
+    if (current && (typeof current !== 'function' || !(#scope in current))) return
+
+    const method = i18n[name]
+    if (!current || current.#scope !== scope || current.#method !== method) {
+      scope[alias] = new BoundHelper(scope, method)
+    }
+  }
+}
+
 class I18n {
   version = pkgVersion
 
-  #pluralsForLocale = {}
+  #pluralsForLocale = new Map()
   #locales = {}
   #staticCatalog = false
   #failedCatalogs = new Map()
   #pendingMissingKeys = new WeakMap()
-  #api = cloneApi()
+  #api = DEFAULT_API
   #mustacheConfig = cloneMustacheConfig()
   #mustacheStart = '{{'
   #mustacheEnd = '}}'
@@ -127,15 +175,11 @@ class I18n {
     function i18nConfigure(opt) {
       i18n.#resetConfiguration()
 
-      if (opt.api && typeof opt.api === 'object') {
-        for (const method in opt.api) {
-          if (Object.hasOwn(opt.api, method)) {
-            const alias = opt.api[method]
-            if (typeof i18n.#api[method] !== 'undefined') {
-              i18n.#api[method] = alias
-            }
-          }
-        }
+      const api = opt.api
+      if (api && typeof api === 'object') {
+        i18n.#api = DEFAULT_API.map(([method, alias]) => [
+          method, Object.prototype.propertyIsEnumerable.call(api, method) ? api[method] : alias
+        ])
       }
 
       i18n.#cookiename = typeof opt.cookie === 'string' ? opt.cookie : null
@@ -567,6 +611,7 @@ class I18n {
   removeLocale = ((i18n) =>
     function i18nRemoveLocale(locale) {
       delete i18n.#locales[locale]
+      i18n.#pluralsForLocale.delete(locale)
       i18n.#watchedLocales.delete(locale)
       i18n.#failedCatalogs.delete(locale)
     })(this)
@@ -577,7 +622,7 @@ class I18n {
   #hasLocale = (locale) => typeof locale === 'string' && Object.hasOwn(this.#locales, locale)
 
   #selectPlural = (message, locale, count) => {
-    let resolver = this.#pluralsForLocale[locale]
+    let resolver = this.#pluralsForLocale.get(locale)
     if (!resolver) {
       const parts = locale.toLowerCase().split(/[_-\s]+/)
       let cardinal
@@ -585,15 +630,8 @@ class I18n {
         cardinal = PLURAL_RULES.get(parts.join('-'))
         parts.pop()
       }
-      cardinal ||= MakePlural.en
-      const categories = Object.create(null)
-      resolver = (value) => {
-        if (Number.isInteger(value) && value >= 0 && value < SMALL_PLURAL_COUNT_LIMIT) {
-          return categories[value] ??= cardinal(value)
-        }
-        return cardinal(value)
-      }
-      this.#pluralsForLocale[locale] = resolver
+      resolver = createPluralResolver(cardinal || MakePlural.en)
+      this.#pluralsForLocale.set(locale, resolver)
     }
     return message[resolver(count)] ?? message.other
   }
@@ -605,12 +643,12 @@ class I18n {
       this.#autoReloadWatcher = undefined
     }
 
-    this.#pluralsForLocale = {}
+    this.#pluralsForLocale.clear()
     this.#locales = {}
     this.#staticCatalog = false
     this.#failedCatalogs.clear()
     this.#watchedLocales.clear()
-    this.#api = cloneApi()
+    this.#api = DEFAULT_API
     this.#mustacheConfig = cloneMustacheConfig()
     this.#autoReload = false
     this.#cookiename = null
@@ -740,15 +778,8 @@ class I18n {
 
   #applyAPIToObject = (root) => {
     this.#visitScopes(root, (scope) => {
-      for (const [method, alias] of Object.entries(this.#api)) {
-        const current = scope[alias]
-        const installed = boundHelpers.get(current)
-        if (current && (!installed || (installed.scope === scope && installed.method === this[method]))) {
-          continue
-        }
-        const bound = this[method].bind(scope)
-        boundHelpers.set(bound, { scope, method: this[method] })
-        scope[alias] = bound
+      for (const [method, alias] of this.#api) {
+        BoundHelper.install(scope, alias, this, method)
       }
       if (!scope.locale) scope.locale = this.#defaultLocale
     })
@@ -1022,10 +1053,6 @@ class I18n {
   }
 
   #resolveLocale = (locale) => {
-    if (this.#hasLocale(locale)) {
-      return locale
-    }
-
     if (locale === undefined) {
       this.#logWarn(
         'WARN: No locale found - check the context of the call to __(). Using ' +
@@ -1035,14 +1062,13 @@ class I18n {
       locale = this.#defaultLocale
     }
 
+    if (this.#hasLocale(locale)) return locale
+
     if (!isValidLocale(locale)) {
       throw new TypeError('Invalid locale: ' + locale)
     }
 
-    if (!this.#hasLocale(locale)) {
-      locale = this.#getFallback(locale, this.#fallbacks) || locale
-    }
-
+    locale = this.#getFallback(locale, this.#fallbacks) || locale
     if (this.#loadLocale(locale)) return locale
 
     this.#logWarn(
@@ -1384,7 +1410,7 @@ class I18n {
 
     let fallbackLocale = null
     for (const key in fallbacks) {
-      if (!Object.hasOwn(fallbacks, key) || !isValidLocale(fallbacks[key])) {
+      if (!key.includes('*') || !Object.hasOwn(fallbacks, key) || !isValidLocale(fallbacks[key])) {
         continue
       }
       const pattern = '^' + key.split('*').map(RegExp.escape).join('.*') + '$'

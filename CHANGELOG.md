@@ -6,6 +6,11 @@ published as `@eriksremess/i18n`. Earlier upstream history is available in
 
 ## Unreleased
 
+- Speed up request initialization, implicit default locale selection, and
+  plural translations for large counts in Latvian, Ukrainian, Russian and
+  languages that share the English cardinal rule.
+- Clear cached plural rules when removing a locale and isolate rule lookups
+  from later additions to `Object.prototype`.
 - Vendor the make-plural 8.2.0 cardinal rules, removing the last runtime dependency.
 - Speed up interpolation, plural translation, interval selection, and cache
   eviction, including the vendored Mustache and interval helpers.

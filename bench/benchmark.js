@@ -4,6 +4,7 @@ const duration = Number(process.env.BENCH_MS ?? 150)
 const rounds = 5
 
 const measure = (fn) => {
+  globalThis.gc?.()
   for (let index = 0; index < 5000; index += 1) {
     fn(index)
   }

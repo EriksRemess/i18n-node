@@ -176,7 +176,9 @@ node bench/runtime.js
 
 The package has zero runtime dependencies. `lib/cardinals.js` is a verbatim
 copy of the cardinal rules from `make-plural` 8.2.0. To update the rules, copy
-`cardinals.js` and its license from the new release. Mustache.js 4.2.0 and
+`cardinals.js` and its license from the new release and verify the English,
+Latvian, Ukrainian and Russian shortcuts in `createPluralResolver` against the
+updated rules with `npm test`. Mustache.js 4.2.0 and
 math-interval-parser 2.0.1 are vendored as modernized ES modules under `lib/`,
 with their MIT licenses. The internal Mustache module exposes only rendering;
 i18n does not supply partial templates. Tests include the applicable official
@@ -187,7 +189,10 @@ calls to reduce timing overhead. Optional
 `MUSTACHE_BASELINE` and `INTERVAL_BASELINE` environment variables point to local
 copies of the original module entry points for comparison.
 `I18N_BASELINE` points to another checkout's `index.js` for the runtime benchmark,
-which includes repeated translations, rotating messages, and interval cache misses.
+which covers middleware initialization, implicit locale selection, small and
+large plural counts, rotating messages, and interval cache misses. Run
+`node --expose-gc bench/runtime.js` to collect garbage before each warm-up
+and reduce interference between allocation-heavy middleware samples.
 The vendor benchmark also compares interval selection when the baseline exports
 `parseIntervalPrefix`.
 For the full-library comparison, run `npm ci --prefix bench`, then `npm run bench`.

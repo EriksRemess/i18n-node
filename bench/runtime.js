@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { I18n } from '../index.js'
+import * as cardinals from '../lib/cardinals.js'
 import { compare } from './benchmark.js'
 
 const implementations = [['local', I18n]]
@@ -73,6 +74,27 @@ for (const [label, run, options] of cases) {
   compare(`i18n ${label}`, variants)
 }
 
+const implicit = implementations.map(([name, Constructor]) => {
+  const i18n = new Constructor({ staticCatalog: { en: { plain: 'Hello' } }, objectNotation: true })
+  assert.equal(i18n.__('plain'), 'Hello')
+  return [name, () => i18n.__('plain')]
+})
+compare('i18n plain text, implicit default locale', implicit)
+
+for (const locale of ['en', 'lv', 'uk', 'ru']) {
+  const variants = implementations.map(([name, Constructor]) => {
+    const items = { zero: '%s zero', one: '%s one', few: '%s few', many: '%s many', other: '%s other' }
+    const i18n = new Constructor({ staticCatalog: { [locale]: { items } } })
+    i18n.setLocale(locale)
+    return [name, (index) => i18n.__n('items', 64 + index % 10000)]
+  })
+  for (const count of [64, 100, 101, 111, 121, 122, 10063]) {
+    const expected = `${count} ${cardinals[locale](count)}`
+    for (const [, fn] of variants) assert.equal(fn(count - 64), expected)
+  }
+  compare(`i18n ${locale} plurals, counts 64–10063`, variants)
+}
+
 for (const size of [64, 2048]) {
   const keys = Array.from({ length: size }, (_, index) => `message${index}`)
   const variants = implementations.map(([name, Constructor]) => {
@@ -86,4 +108,27 @@ for (const size of [64, 2048]) {
     assert.equal(translate(size - 1), `${keys[size - 1]} for Alice in Riga`)
   }
   compare(`i18n named values, ${size} rotating keys`, variants)
+}
+
+const headers = { 'accept-language': 'lv-LV,lv;q=0.9,en-US;q=0.8,en;q=0.7' }
+const fallbackHeaders = { 'accept-language': 'lv-LV,en;q=0.9' }
+for (const [label, requestHeaders, fallbacks] of [
+  ['no header', {}],
+  ['Accept-Language', headers],
+  ['literal fallback misses', headers, { de: 'en', fr: 'en', it: 'en', zh: 'ja' }],
+  ['literal fallback', fallbackHeaders, { 'lv-LV': 'lv' }],
+  ['wildcard fallback', fallbackHeaders, { 'lv-*': 'lv', 'en-*': 'en' }]
+]) {
+  const variants = implementations.map(([name, Constructor]) => {
+    const staticCatalog = { en: { title: 'Hello' }, lv: { title: 'Sveiki' }, uk: {}, ja: {} }
+    const i18n = new Constructor({ staticCatalog, fallbacks })
+    const run = () => {
+      const res = { locals: {} }
+      i18n.init({ headers: requestHeaders, res }, res)
+      return res.locals.__('title')
+    }
+    assert.equal(run(), requestHeaders['accept-language'] ? 'Sveiki' : 'Hello')
+    return [name, run]
+  })
+  compare(`i18n init and translate, ${label}`, variants)
 }
